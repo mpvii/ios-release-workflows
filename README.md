@@ -167,6 +167,11 @@ including a permission change the callers would then have to be widened for.
 Moving the callers to a new tag is a deliberate step, taken one repository at a
 time, so an interface change never lands on every app at once.
 
+Pin a tag only once it exists. GitHub resolves the `uses:` ref when it loads the
+caller, before any job condition, so a caller pinned to a tag that does not exist
+yet is rejected whole — the failing job is not the only casualty, the run fails
+with a workflow-file error before anything else in it can run.
+
 ## Choosing the runner and the Xcode
 
 The runner image decides which Xcodes are installed; `xcode-version` decides which
