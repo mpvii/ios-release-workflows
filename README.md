@@ -1,0 +1,97 @@
+# ios-release-workflows
+
+One publish path for every iOS app in this estate: archive with automatic
+signing, export an App Store Connect IPA, upload it to TestFlight. The workflow
+is reusable, so a repository adds a ten-line caller and gets the same behaviour
+as every other app.
+
+There is no secret in this repository. The App Store Connect key arrives at run
+time as repository secrets.
+
+## What a caller adds
+
+`.github/workflows/publish.yml` in the app repository:
+
+```yaml
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  testflight:
+    # Dormant until the repository is configured; a missing variable skips the
+    # job instead of failing every merge.
+    if: ${{ vars.TESTFLIGHT_ENABLED == 'true' }}
+    uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@main
+    with:
+      scheme: Scratch
+      bundle-id: mpvii.scratch
+      project: Scratch.xcodeproj
+      xcodegen: false          # true when project.yml is the source of truth
+      runner: macos-15         # pin the image that carries your Xcode
+    secrets: inherit
+```
+
+`secrets: inherit` passes the three repository secrets below. Nothing else is
+needed, and no secret ever appears in the caller.
+
+## Repository settings (once per app)
+
+Three **Actions secrets**, copied from the estate's authority, Vault path
+`shared/data/ci/appstore-connect`:
+
+| Secret | Value |
+| --- | --- |
+| `ASC_KEY_ID` | the App Store Connect API key ID |
+| `ASC_ISSUER_ID` | the issuer ID |
+| `ASC_PRIVATE_KEY` | the `.p8` file's contents, verbatim (including the BEGIN/END lines) |
+
+And one **Actions variable**:
+
+| Variable | Value |
+| --- | --- |
+| `TESTFLIGHT_ENABLED` | `true` to publish on merge; leave unset and the job is skipped |
+
+The key is team-wide: one key serves every app (`59J5FGW8XD`). Do not mint one
+per repository.
+
+Set the secrets in the GitHub UI or with `gh secret set`; never commit them, and
+never paste them into a ticket, a log or a PR.
+
+## What the workflow does
+
+1. Requires all three secrets and fails loudly if one is missing.
+2. Writes the key to `$RUNNER_TEMP/appstoreconnect` (outside the checkout, mode
+   600) and removes it in an `always()` step.
+3. Optionally runs `xcodegen generate` when `project.yml` is the source of truth.
+4. `xcodebuild archive` for `generic/platform=iOS`, automatic signing, with the
+   key for provisioning: `-allowProvisioningUpdates -authenticationKeyPath …`.
+   `CURRENT_PROJECT_VERSION` becomes the run number; `MARKETING_VERSION` is the
+   project's value unless `marketing-version` is passed.
+5. `xcodebuild -exportArchive` to an App Store Connect IPA.
+6. `xcrun altool --upload-app` with the key — nothing is printed but altool's
+   own output, which never includes the key.
+
+## Prerequisites the workflow cannot create
+
+- The **App Store Connect record** for the bundle id (the API cannot create
+  apps) and a tester group.
+- The **bundle id registered under the team** — the first signed archive with
+  `-allowProvisioningUpdates` registers it and mints the profile.
+- Distribution signing with automatic style; no certificates or profiles are
+  stored anywhere.
+
+## Versioning this workflow
+
+Callers pin `@main` for now. Pinning a tag (`@v1`) is a deliberate step: it
+freezes the interface for every app at once, so it is taken with Mark, not by an
+agent.
+
+## Choosing the runner
+
+The runner image decides the Xcode version, and the Xcode version decides the
+minimum iOS you can build for. Pin `runner` to the image your project needs
+(e.g. `macos-15`, `macos-26`) rather than relying on `macos-latest`, which moves.

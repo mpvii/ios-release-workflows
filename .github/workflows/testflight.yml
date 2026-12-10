@@ -1,0 +1,171 @@
+name: TestFlight
+
+# Reusable: archive, export and upload an iOS app to TestFlight using one
+# App Store Connect API key. Call it from a repository's own workflow:
+#
+#   jobs:
+#     testflight:
+#       uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@main
+#       with:
+#         scheme: Scratch
+#         bundle-id: mpvii.scratch
+#         project: Scratch.xcodeproj
+#       secrets: inherit
+#
+# The key is never in this file, the caller, or the repository: it arrives as
+# repository secrets and is written to a temp directory outside the workspace.
+
+on:
+  workflow_call:
+    inputs:
+      scheme:
+        description: Xcode scheme to archive
+        type: string
+        required: true
+      bundle-id:
+        description: The app's bundle identifier; must match the App Store Connect record
+        type: string
+        required: true
+      project:
+        description: Path to the .xcodeproj, relative to the working directory
+        type: string
+        required: true
+      working-directory:
+        description: Directory holding the project
+        type: string
+        default: "."
+      xcodegen:
+        description: Generate the project from project.yml before archiving
+        type: boolean
+        default: false
+      marketing-version:
+        description: Override MARKETING_VERSION (default is the project's value)
+        type: string
+        default: ""
+      runner:
+        description: Runner image; pin the one that carries the Xcode you need
+        type: string
+        default: macos-latest
+    secrets:
+      ASC_KEY_ID:
+        description: App Store Connect API key ID
+        required: true
+      ASC_ISSUER_ID:
+        description: App Store Connect issuer ID
+        required: true
+      ASC_PRIVATE_KEY:
+        description: Contents of the .p8 file, verbatim
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      BUNDLE_ID: ${{ inputs.bundle-id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require the App Store Connect key
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not set on this repository"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+
+      - name: Write the key outside the workspace
+        run: |
+          set -euo pipefail
+          key_dir="$RUNNER_TEMP/appstoreconnect"
+          mkdir -p "$key_dir"
+          umask 077
+          printf '%s' "$ASC_PRIVATE_KEY" > "$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+          echo "API_PRIVATE_KEYS_DIR=$key_dir" >> "$GITHUB_ENV"
+
+      - name: Generate the project
+        if: ${{ inputs.xcodegen }}
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+
+      - name: Archive
+        run: |
+          set -euo pipefail
+          version_arg=""
+          if [ -n "${{ inputs.marketing-version }}" ]; then
+            version_arg="MARKETING_VERSION=${{ inputs.marketing-version }}"
+          fi
+          xcodebuild archive \
+            -project "${{ inputs.project }}" \
+            -scheme "${{ inputs.scheme }}" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/build/${{ inputs.scheme }}.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$API_PRIVATE_KEYS_DIR/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            $version_arg \
+            CODE_SIGN_STYLE=Automatic
+
+      - name: Export the IPA
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/build/${{ inputs.scheme }}.xcarchive" \
+            -exportPath "$RUNNER_TEMP/ipa" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$API_PRIVATE_KEYS_DIR/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Upload to TestFlight
+        run: |
+          set -euo pipefail
+          ipa=$(find "$RUNNER_TEMP/ipa" -maxdepth 1 -name '*.ipa' | head -1)
+          if [ -z "$ipa" ]; then
+            echo "::error::no .ipa was exported"
+            exit 1
+          fi
+          xcrun altool --upload-app -f "$ipa" --type ios \
+            --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/appstoreconnect"
