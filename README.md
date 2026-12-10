@@ -106,7 +106,23 @@ consistently wherever it publishes. Never let one publisher use the commit count
 and another use a run number: whichever goes second is refused.
 
 The practical rule for each app: one publisher. Local `--upload` until the key
-exists, CI after that, and no local uploads once CI is live.
+exists, CI after that, and no local uploads once CI is live. Since both paths
+use the same counter and the same tag lookup this is no longer a hard constraint
+— two publishers would agree — but one publisher is simpler to reason about than
+two that happen to agree.
+
+## Turning it on, in order
+
+1. The workflow changes are on `main` (callers pin `@main`).
+2. The App Store Connect key is stored and the three secrets are set on the app's
+   repository.
+3. A `v*` tag is reachable from the default branch, if the app uses
+   `marketing-version-from-tag`.
+4. Only then `TESTFLIGHT_ENABLED=true`.
+
+Turning the variable on before 2 or 3 produces a loud failure that reads like a
+broken pipeline: the job is skipped precisely so a half-configured repository
+stays quiet.
 
 ## Prerequisites the workflow cannot create
 
