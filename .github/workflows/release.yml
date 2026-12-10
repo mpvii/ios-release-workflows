@@ -1,0 +1,43 @@
+name: release
+
+# This repository releases itself with the same action its consumers use, so
+# "pin an exact tag" is advice it takes. A merge cuts the tag; the callers in
+# the app repositories move to it deliberately.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the last tag decides the bump
+      - uses: mpvii/release@v1.0.0
+        with:
+          initial_version: v1.0.0 # only until the first tag exists
+
+  publish:
+    if: github.event_name == 'push'
+    permissions:
+      contents: write # create the tag and the Release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: mpvii/release@v1.0.0
+        with:
+          initial_version: v1.0.0
