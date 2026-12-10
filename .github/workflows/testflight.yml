@@ -141,6 +141,12 @@ jobs:
               echo "::error::marketing-version-from-tag is on but no v* tag is reachable from HEAD; tag the release first"
               exit 1
             fi
+            commit=$(git rev-parse "$tag^{commit}")
+            tag_count=$(git tag --points-at "$commit" --list 'v[0-9]*' | wc -l | tr -d ' ')
+            if [ "$tag_count" -gt 1 ]; then
+              echo "::error::$tag_count v* tags point at $commit; never tag the same commit twice — fix forward with a new commit and a new tag"
+              exit 1
+            fi
             version="${tag#v}"
           else
             version=""

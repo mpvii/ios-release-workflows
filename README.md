@@ -93,6 +93,13 @@ An app may also pass `marketing-version` explicitly, which wins over both. Pick
 one source per app and keep it there; two sources is how a tag and a bundle drift
 apart.
 
+Never tag the same commit twice: if a release is wrong, fix forward with a new
+commit and a new tag. `git describe` has to pick one tag when several sit on a
+commit, so a re-tag makes the same code publish under whichever version it
+happens to choose. The workflow counts the `v*` tags on the chosen commit and
+fails when there is more than one, so this is caught in CI rather than in the
+App Store history.
+
 ## Build numbers
 
 TestFlight refuses a build number that is not higher than the last accepted one,
