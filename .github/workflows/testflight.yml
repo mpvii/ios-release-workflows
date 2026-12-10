@@ -42,6 +42,10 @@ on:
         description: Override MARKETING_VERSION (default is the project's value)
         type: string
         default: ""
+      build-number:
+        description: Override CURRENT_PROJECT_VERSION (default is the commit count, matching tools/testflight)
+        type: string
+        default: ""
       runner:
         description: Runner image; pin the one that carries the Xcode you need
         type: string
@@ -78,6 +82,10 @@ jobs:
       BUNDLE_ID: ${{ inputs.bundle-id }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history: the build number is the commit count, which must
+          # match what a local tools/testflight upload would use.
+          fetch-depth: 0
 
       - name: Require the App Store Connect key
         run: |
@@ -108,6 +116,21 @@ jobs:
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
 
+      - name: Determine the build number
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.build-number }}" ]; then
+            build="${{ inputs.build-number }}"
+          else
+            build=$(git rev-list --count HEAD)
+          fi
+          if [ -z "$build" ]; then
+            echo "::error::could not determine a build number"
+            exit 1
+          fi
+          echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          echo "Build number: $build"
+
       - name: Archive
         run: |
           set -euo pipefail
@@ -125,7 +148,7 @@ jobs:
             -authenticationKeyPath "$API_PRIVATE_KEYS_DIR/AuthKey_${ASC_KEY_ID}.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             $version_arg \
             CODE_SIGN_STYLE=Automatic
 

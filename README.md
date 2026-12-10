@@ -69,11 +69,26 @@ never paste them into a ticket, a log or a PR.
 3. Optionally runs `xcodegen generate` when `project.yml` is the source of truth.
 4. `xcodebuild archive` for `generic/platform=iOS`, automatic signing, with the
    key for provisioning: `-allowProvisioningUpdates -authenticationKeyPath …`.
-   `CURRENT_PROJECT_VERSION` becomes the run number; `MARKETING_VERSION` is the
-   project's value unless `marketing-version` is passed.
+   `CURRENT_PROJECT_VERSION` is the commit count (see below); `MARKETING_VERSION`
+   is the project's value unless `marketing-version` is passed.
 5. `xcodebuild -exportArchive` to an App Store Connect IPA.
 6. `xcrun altool --upload-app` with the key — nothing is printed but altool's
    own output, which never includes the key.
+
+## Build numbers
+
+TestFlight refuses a build number that is not higher than the last accepted one,
+so the number has to be monotonic across every publisher of an app. This workflow
+uses the commit count — `git rev-list --count HEAD`, with a full-history checkout
+— because that is also what the local `tools/testflight` uses. CI and a local
+upload therefore advance the same counter instead of racing two different ones.
+
+An app may pass `build-number` to override it, but only if it does so
+consistently wherever it publishes. Never let one publisher use the commit count
+and another use a run number: whichever goes second is refused.
+
+The practical rule for each app: one publisher. Local `--upload` until the key
+exists, CI after that, and no local uploads once CI is live.
 
 ## Prerequisites the workflow cannot create
 
