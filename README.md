@@ -17,15 +17,17 @@ caller input.
 name: publish
 
 on:
+  pull_request:
   push:
     tags: ['v*']
   workflow_dispatch:
 
 jobs:
   testflight:
-    # Dormant until the repository is configured; a missing variable skips the
-    # job instead of failing every run.
-    if: ${{ vars.TESTFLIGHT_ENABLED == 'true' }}
+    # A pull request runs the tests and nothing else. Publishing stays gated on
+    # TESTFLIGHT_ENABLED: dormant repositories still show a PR test run, and no
+    # PR can start an upload.
+    if: ${{ github.event_name == 'pull_request' || vars.TESTFLIGHT_ENABLED == 'true' }}
     # `@v1` is a tag that moves: it always names the newest v1.x released here,
     # and this repository moves it on every release. Actions resolves a branch,
     # a tag or a sha — never a glob — so a floating major tag is the only way to
@@ -40,6 +42,7 @@ jobs:
       runner: macos-26         # pin the image that carries your Xcode
       xcode-version: "26.2"
       marketing-version-from-tag: true
+      # tests: false           # only for a repo with no test target yet
     secrets: inherit
 ```
 
@@ -77,18 +80,48 @@ repository's Actions secrets. There is no third copy.
 Set the secrets in the GitHub UI or with `gh secret set`; never commit them, and
 never paste them into a ticket, a log or a PR.
 
+## Tests on pull requests
+
+The workflow has two jobs and the caller's event chooses one:
+
+- `pull_request` runs **`test`** — `xcodebuild test` against the same `scheme`,
+  `project`, `runner`, `xcode-version` and `working-directory` inputs that
+  `publish` archives, so the tests and the shipped build cannot disagree about
+  what "the project" is. It picks whichever iPhone simulator the image actually
+  has, needs no App Store Connect key, and never archives or uploads.
+- A `v*` tag push or a `workflow_dispatch` runs **`publish`** only. A tag is
+  never gated on a simulator runner.
+
+A caller adds `pull_request:` to its `on:` and widens the job's `if` as shown
+above; nothing else changes. `tests: false` exists only for a repository with no
+test target yet — it skips the job rather than reddening every PR. Every other
+repository should leave it at the default `true`; a red test is information, and
+turning it off hides it.
+
+### The gate is read, not enforced
+
+These repositories are private on GitHub's **free plan**, where branch
+protection is unavailable. A red test check therefore **cannot block a merge**
+mechanically. What it can do is put the result on the PR for Colonel to read:
+the crew must not merge past a red check, and a green `plan` alone is not
+evidence the code builds. Treating this as an enforced gate would be a lie; it
+is an honour system with a visible signal.
+
 ## What the workflow does
 
-1. Requires all three secrets and fails loudly if one is missing.
-2. Writes the key to `$RUNNER_TEMP/appstoreconnect` (outside the checkout, mode
+1. On a pull request, runs `xcodebuild test` against the publish job's scheme and
+   runner (above). Nothing else runs on a PR.
+2. On a tag or dispatch, requires all three secrets and fails loudly if one is
+   missing.
+3. Writes the key to `$RUNNER_TEMP/appstoreconnect` (outside the checkout, mode
    600) and removes it in an `always()` step.
-3. Optionally runs `xcodegen generate` when `project.yml` is the source of truth.
-4. `xcodebuild archive` for `generic/platform=iOS`, automatic signing, with the
+4. Optionally runs `xcodegen generate` when `project.yml` is the source of truth.
+5. `xcodebuild archive` for `generic/platform=iOS`, automatic signing, with the
    key for provisioning: `-allowProvisioningUpdates -authenticationKeyPath …`.
    `CURRENT_PROJECT_VERSION` is the commit count (see below); `MARKETING_VERSION`
    is the project's value unless `marketing-version` is passed.
-5. `xcodebuild -exportArchive` to an App Store Connect IPA.
-6. `xcrun altool --upload-app` with the key — nothing is printed but altool's
+6. `xcodebuild -exportArchive` to an App Store Connect IPA.
+7. `xcrun altool --upload-app` with the key — nothing is printed but altool's
    own output, which never includes the key.
 
 ## Marketing versions
