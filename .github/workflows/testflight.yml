@@ -197,6 +197,7 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/build/$SCHEME.xcarchive" \
+            -skipPackagePluginValidation \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$API_PRIVATE_KEYS_DIR/AuthKey_${ASC_KEY_ID}.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
@@ -205,6 +206,11 @@ jobs:
             $version_arg \
             CODE_SIGN_STYLE=Automatic
 
+      # -skipPackagePluginValidation: a package that ships a build-tool plugin
+      # (SwiftTerm does, via SwiftTermBuildInfoPlugin) asks the Xcode UI to
+      # trust it before the first build. There is no UI on a runner, so the
+      # archive dies at "Validate plug-in". The flag accepts the plugin the
+      # package declares instead of waiting for a click nobody can make.
       - name: Check the bundle identifier
         run: |
           set -euo pipefail
