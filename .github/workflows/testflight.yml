@@ -75,6 +75,12 @@ on:
       ASC_PRIVATE_KEY:
         description: Contents of the .p8 file, verbatim
         required: true
+      SIGNING_CERT_P12:
+        description: Base64 of the shared Apple Distribution .p12 (certificate + private key, one line). When set, automatic signing reuses it instead of minting a certificate per run; when empty, behaviour is unchanged.
+        required: false
+      SIGNING_CERT_PASSWORD:
+        description: Export password for SIGNING_CERT_P12
+        required: false
 
 permissions:
   contents: read
@@ -173,6 +179,8 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+      SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
       BUNDLE_ID: ${{ inputs.bundle-id }}
       # Inputs reach the shell through the environment, never interpolated
       # straight into a run block: a ${{ }} value is spliced into the script
@@ -269,6 +277,39 @@ jobs:
           echo "MARKETING_VERSION_OVERRIDE=$version" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           echo "Version: ${version:-project default}  Build: $build"
+
+      # Automatic signing would mint a fresh signing certificate on every
+      # ephemeral runner, and Apple caps certificates per account: with several
+      # apps each publishing, the quota fills in days and every publish then
+      # dies with "Choose a certificate to revoke … maximum number of
+      # certificates". The team therefore shares ONE Apple Distribution
+      # identity. When the caller sets SIGNING_CERT_P12 this step loads it into
+      # a private keychain, and automatic signing reuses it instead of minting
+      # one — it then only refreshes provisioning profiles, which are not the
+      # capped resource. With no secret the step is a no-op and behaviour is
+      # exactly as before.
+      - name: Import the shared signing certificate
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_CERT_P12:-}" ]; then
+            echo "SIGNING_CERT_P12 is not set — automatic signing will mint a certificate."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          p12="$RUNNER_TEMP/distribution.p12"
+          # A private keychain keeps the host's keychain untouched and dies
+          # with the runner.
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          security default-keychain -s "$keychain"
+          printf '%s' "$SIGNING_CERT_P12" | tr -d '[:space:]' | base64 --decode > "$p12"
+          security import "$p12" -P "$SIGNING_CERT_PASSWORD" -k "$keychain" \
+            -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/xcodebuild
+          # Let codesign use the key without a prompt.
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$keychain"
+          rm -f "$p12"
+          echo "Imported the shared signing identity."
 
       - name: Archive
         run: |
