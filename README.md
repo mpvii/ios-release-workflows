@@ -75,6 +75,24 @@ never paste them into a ticket, a log or a PR.
 6. `xcrun altool --upload-app` with the key — nothing is printed but altool's
    own output, which never includes the key.
 
+## Marketing versions
+
+The default is the project's own `MARKETING_VERSION` (Scratch: `0.1.0` in
+`project.yml`). An app that treats the release tag as the version — the estate's
+rule, the same one the GitLab release template follows — passes
+`marketing-version-from-tag: true`, and the workflow takes the number from the
+newest `v*` tag reachable from `HEAD`. With no such tag it fails rather than
+quietly publishing the project's literal; the fix is to tag, not to guess.
+
+Sequencing: merging publishes `latest` under the last tag's version, so cutting
+a release is "tag the commit on `main`, then dispatch the publish **from
+`main`**". Dispatching from a feature branch counts that branch's commits and
+burns build numbers, so don't.
+
+An app may also pass `marketing-version` explicitly, which wins over both. Pick
+one source per app and keep it there; two sources is how a tag and a bundle drift
+apart.
+
 ## Build numbers
 
 TestFlight refuses a build number that is not higher than the last accepted one,

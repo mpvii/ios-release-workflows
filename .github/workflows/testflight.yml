@@ -42,6 +42,10 @@ on:
         description: Override MARKETING_VERSION (default is the project's value)
         type: string
         default: ""
+      marketing-version-from-tag:
+        description: Read MARKETING_VERSION from the newest v* tag reachable from HEAD (fails if there is none)
+        type: boolean
+        default: false
       build-number:
         description: Override CURRENT_PROJECT_VERSION (default is the commit count, matching tools/testflight)
         type: string
@@ -116,9 +120,23 @@ jobs:
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
 
-      - name: Determine the build number
+      - name: Determine the version and build number
         run: |
           set -euo pipefail
+
+          if [ -n "${{ inputs.marketing-version }}" ]; then
+            version="${{ inputs.marketing-version }}"
+          elif [ "${{ inputs.marketing-version-from-tag }}" = "true" ]; then
+            tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+            if [ -z "$tag" ]; then
+              echo "::error::marketing-version-from-tag is on but no v* tag is reachable from HEAD; tag the release first"
+              exit 1
+            fi
+            version="${tag#v}"
+          else
+            version=""
+          fi
+
           if [ -n "${{ inputs.build-number }}" ]; then
             build="${{ inputs.build-number }}"
           else
@@ -128,15 +146,17 @@ jobs:
             echo "::error::could not determine a build number"
             exit 1
           fi
+
+          echo "MARKETING_VERSION_OVERRIDE=$version" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
-          echo "Build number: $build"
+          echo "Version: ${version:-project default}  Build: $build"
 
       - name: Archive
         run: |
           set -euo pipefail
           version_arg=""
-          if [ -n "${{ inputs.marketing-version }}" ]; then
-            version_arg="MARKETING_VERSION=${{ inputs.marketing-version }}"
+          if [ -n "${MARKETING_VERSION_OVERRIDE:-}" ]; then
+            version_arg="MARKETING_VERSION=$MARKETING_VERSION_OVERRIDE"
           fi
           xcodebuild archive \
             -project "${{ inputs.project }}" \
