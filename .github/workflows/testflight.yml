@@ -1,7 +1,8 @@
 name: TestFlight
 
-# Reusable: archive, export and upload an iOS app to TestFlight using one
-# App Store Connect API key. Call it from a repository's own workflow:
+# Reusable: run an iOS app's tests on a pull request, and archive, export and
+# upload it to TestFlight on a tag, using one App Store Connect API key. Call it
+# from a repository's own workflow:
 #
 #   jobs:
 #     testflight:
@@ -12,8 +13,10 @@ name: TestFlight
 #         project: <project>.xcodeproj
 #       secrets: inherit
 #
-# The key is never in this file, the caller, or the repository: it arrives as
-# repository secrets and is written to a temp directory outside the workspace.
+# The caller's trigger decides the job: `pull_request` runs `test` only; a tag
+# push (or dispatch) runs `publish` only. The key is never in this file, the
+# caller, or the repository: it arrives as repository secrets and is written to
+# a temp directory outside the workspace.
 
 on:
   workflow_call:
@@ -58,6 +61,10 @@ on:
         description: Select this Xcode from the image (e.g. 26.2); empty uses the image default
         type: string
         default: ""
+      tests:
+        description: Run xcodebuild test when the caller is triggered by pull_request (only false for a repository with no test target yet)
+        type: boolean
+        default: true
     secrets:
       ASC_KEY_ID:
         description: App Store Connect API key ID
@@ -77,7 +84,86 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The pull-request half of the workflow. It takes the same scheme, project,
+  # runner and Xcode inputs as `publish`, so the tests cannot be run against a
+  # different target or compiler from the build that ships. It needs no App
+  # Store Connect key and never archives or uploads anything.
+  #
+  # A tag must not wait on a simulator runner, so this job exists only on
+  # pull_request; `publish` below takes the tag path. A caller adds
+  # `pull_request:` to its trigger and nothing else: the reusable workflow
+  # decides which of the two jobs an event runs.
+  test:
+    if: ${{ github.event_name == 'pull_request' && inputs.tests }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      SCHEME: ${{ inputs.scheme }}
+      PROJECT: ${{ inputs.project }}
+      XCODEGEN: ${{ inputs.xcodegen }}
+      XCODE_VERSION: ${{ inputs.xcode-version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select the Xcode version
+        if: ${{ inputs.xcode-version != '' }}
+        run: |
+          set -euo pipefail
+          candidate=$(find /Applications -maxdepth 1 -name "Xcode_${XCODE_VERSION}*.app" -print -quit)
+          if [ -z "$candidate" ]; then
+            available=$(find /Applications -maxdepth 1 -name 'Xcode*.app' -exec basename {} \; | tr '\n' ' ')
+            echo "::error::Xcode $XCODE_VERSION is not installed on this runner; available: ${available:-none}"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$candidate/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Xcode: $("$candidate/Contents/Developer/usr/bin/xcodebuild" -version | tr '\n' ' ')"
+
+      - name: Generate the project
+        if: ${{ inputs.xcodegen }}
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+
+      # The image's simulator list changes with the Xcode and the runner label,
+      # so pick one that is actually installed rather than naming a model.
+      - name: Choose an available iPhone simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available --json |
+            jq -r '[.devices[][] | select(.isAvailable and (.name | startswith("iPhone")))][0].udid // empty')
+          if [ -z "$udid" ]; then
+            echo "::error::no available iPhone simulator on this runner"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Simulator: $udid"
+          echo "UDID=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.UDID }}
+        run: |
+          set -euo pipefail
+          # -skipPackagePluginValidation: the archive step needs it for the same
+          # reason — a package build-tool plugin cannot be trusted from the UI on
+          # a runner. Without it `test` dies where `archive` would.
+          xcodebuild test \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO
+
   publish:
+    # The tag path only: a push of a v* tag, or a hand dispatch. Keeping this
+    # explicit means adding `pull_request:` to a caller cannot start an upload.
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     defaults:
