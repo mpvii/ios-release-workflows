@@ -26,9 +26,12 @@ jobs:
     # Dormant until the repository is configured; a missing variable skips the
     # job instead of failing every run.
     if: ${{ vars.TESTFLIGHT_ENABLED == 'true' }}
-    # Pin the tag this repository released. `@main` would let a push here change
-    # what every app's release does without a commit in the app.
-    uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@v1.0.0
+    # `@v1` is a tag that moves: it always names the newest v1.x released here,
+    # and this repository moves it on every release. Actions resolves a branch,
+    # a tag or a sha — never a glob — so a floating major tag is the only way to
+    # take a fix without editing every caller. A repository that must not change
+    # under it pins an exact tag instead (`@v1.0.1`).
+    uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@v1
     with:
       scheme: <scheme>
       bundle-id: <bundle-id>
