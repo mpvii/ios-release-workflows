@@ -7,9 +7,9 @@ name: TestFlight
 #     testflight:
 #       uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@<tag>
 #       with:
-#         scheme: Scratch
-#         bundle-id: mpvii.scratch
-#         project: Scratch.xcodeproj
+#         scheme: <scheme>
+#         bundle-id: <bundle-id>
+#         project: <project>.xcodeproj
 #       secrets: inherit
 #
 # The key is never in this file, the caller, or the repository: it arrives as

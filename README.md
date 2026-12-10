@@ -1,12 +1,13 @@
 # ios-release-workflows
 
-One publish path for every iOS app in this estate: archive with automatic
+One publish path for every iOS app in this account: archive with automatic
 signing, export an App Store Connect IPA, upload it to TestFlight. The workflow
 is reusable, so a repository adds a ten-line caller and gets the same behaviour
 as every other app.
 
-There is no secret in this repository. The App Store Connect key arrives at run
-time as repository secrets.
+There is no secret in this repository, and nothing in it names an app: the key
+arrives at run time as repository secrets, and every app-specific value is a
+caller input.
 
 ## What a caller adds
 
@@ -29,9 +30,9 @@ jobs:
     # what every app's release does without a commit in the app.
     uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@v1.0.0
     with:
-      scheme: Scratch
-      bundle-id: mpvii.scratch
-      project: Scratch.xcodeproj
+      scheme: <scheme>
+      bundle-id: <bundle-id>
+      project: <project>.xcodeproj
       xcodegen: true           # true when project.yml is the source of truth
       runner: macos-26         # pin the image that carries your Xcode
       xcode-version: "26.2"
@@ -41,18 +42,18 @@ jobs:
 
 **Trigger on the tag, not on the merge.** Each repository also runs
 `mpvii/release` on merge to its default branch, which decides the version and
-creates the tag. Publishing on the merge would race that tag creation — the
-run sees no tag, or the previous one. Publishing on `v*` gives exactly one build
-per release, already carrying its version. Do not add a merge trigger as well:
-the same commit would publish twice.
+creates the tag. Publishing on the merge would race that tag creation — the run
+sees no tag, or the previous one. Publishing on `v*` gives exactly one build per
+release, already carrying its version. Do not add a merge trigger as well: the
+same commit would publish twice.
 
 `secrets: inherit` passes the three repository secrets below. Nothing else is
 needed, and no secret ever appears in the caller.
 
 ## Repository settings (once per app)
 
-Three **Actions secrets**, copied from the key stored on the Mac at
-`~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8` (mode 600):
+Three **Actions secrets**, copied from the key held outside the repository
+(mode 600):
 
 | Secret | Value |
 | --- | --- |
@@ -64,11 +65,11 @@ And one **Actions variable**:
 
 | Variable | Value |
 | --- | --- |
-| `TESTFLIGHT_ENABLED` | `true` to publish on merge; leave unset and the job is skipped |
+| `TESTFLIGHT_ENABLED` | `true` to let the publish run; leave unset and the job is skipped |
 
 The key is team-wide: one key serves every app. Do not mint one per repository.
-It is a personal key with exactly two homes — the Mac's copy, which is the
-original, and each repository's Actions secrets. There is no third copy.
+It has exactly two homes — the machine's copy, which is the original, and each
+repository's Actions secrets. There is no third copy.
 
 Set the secrets in the GitHub UI or with `gh secret set`; never commit them, and
 never paste them into a ticket, a log or a PR.
@@ -89,17 +90,17 @@ never paste them into a ticket, a log or a PR.
 
 ## Marketing versions
 
-The default is the project's own `MARKETING_VERSION` (Scratch: `0.1.0` in
-`project.yml`). An app that treats the release tag as the version — the estate's
-rule, the same one the GitLab release template follows — passes
+The default is the project's own `MARKETING_VERSION`, as written in
+`project.yml`. An app that treats the release tag as the version passes
 `marketing-version-from-tag: true`, and the workflow takes the number from the
 newest `v*` tag reachable from `HEAD`. With no such tag it fails rather than
 quietly publishing the project's literal; the fix is to tag, not to guess.
 
-Sequencing: merging publishes `latest` under the last tag's version, so cutting
-a release is "tag the commit on `main`, then dispatch the publish **from
-`main`**". Dispatching from a feature branch counts that branch's commits and
-burns build numbers, so don't.
+Sequencing: the release action on the default branch cuts the tag and dispatches
+this publish for it, so the tag exists before the upload starts. A hand-pushed
+`v*` tag does the same thing. Dispatch by hand from the default branch only —
+dispatching from a feature branch counts that branch's commits and burns build
+numbers.
 
 An app may also pass `marketing-version` explicitly, which wins over both. Pick
 one source per app and keep it there; two sources is how a tag and a bundle drift
@@ -117,18 +118,18 @@ App Store history.
 TestFlight refuses a build number that is not higher than the last accepted one,
 so the number has to be monotonic across every publisher of an app. This workflow
 uses the commit count — `git rev-list --count HEAD`, with a full-history checkout
-— because that is also what the local `tools/testflight` uses. CI and a local
+— which is what any local tool counting commits will also produce. CI and a local
 upload therefore advance the same counter instead of racing two different ones.
 
 An app may pass `build-number` to override it, but only if it does so
 consistently wherever it publishes. Never let one publisher use the commit count
 and another use a run number: whichever goes second is refused.
 
-The practical rule for each app: one publisher. Local `--upload` until the key
-exists, CI after that, and no local uploads once CI is live. Since both paths
-use the same counter and the same tag lookup this is no longer a hard constraint
-— two publishers would agree — but one publisher is simpler to reason about than
-two that happen to agree.
+The practical rule for each app: one publisher. A local upload until CI is live,
+CI after that, and no local uploads once CI is live. Since both paths use the
+same counter and the same tag lookup this is not a hard constraint — two
+publishers would agree — but one publisher is simpler to reason about than two
+that happen to agree.
 
 ## Turning it on, in order
 
@@ -191,5 +192,5 @@ it selected; if it is not installed it fails and lists what is. A caller cannot
 run `xcode-select` inside a reusable workflow, so this input is the only way to
 pin the minor.
 
-Bump it when the Mac's Xcode moves, and treat that as a deliberate change: the
-artifact people install should be built by the compiler they test with.
+Bump it when the machine's Xcode moves, and treat that as a deliberate change:
+the artifact people install should be built by the compiler they test with.
