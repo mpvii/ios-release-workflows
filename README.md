@@ -54,8 +54,8 @@ release, already carrying its version. Do not add a merge trigger as well: the
 same commit would publish twice.
 
 `secrets: inherit` passes the repository secrets below. The App Store Connect
-key is required; the signing certificate pair is optional (see "Signing: one
-shared certificate"). No secret ever appears in the caller.
+key is required; the signing certificate pair is optional (see "Signing: two
+shared certificates"). No secret ever appears in the caller.
 
 ## Repository settings (once per app)
 
@@ -67,8 +67,9 @@ Three **Actions secrets**, copied from the key held outside the repository
 | `ASC_KEY_ID` | the App Store Connect API key ID |
 | `ASC_ISSUER_ID` | the issuer ID |
 | `ASC_PRIVATE_KEY` | the `.p8` file's contents, verbatim (including the BEGIN/END lines) |
-| `SIGNING_CERT_P12` | *(optional)* base64 of the shared Apple Distribution `.p12`, one line |
-| `SIGNING_CERT_PASSWORD` | *(optional)* the `.p12` export password |
+| `SIGNING_CERT_P12` | *(optional)* base64 of the shared Apple **Distribution** `.p12`, one line |
+| `SIGNING_DEV_CERT_P12` | *(optional)* base64 of the shared Apple **Development** `.p12`, one line |
+| `SIGNING_CERT_PASSWORD` | *(optional)* the `.p12` export password (shared by both) |
 
 And one **Actions variable**:
 
@@ -80,8 +81,9 @@ The key is team-wide: one key serves every app. Do not mint one per repository.
 It has exactly two homes — the machine's copy, which is the original, and each
 repository's Actions secrets. There is no third copy.
 
-The signing certificate is the same shape but for signing, not upload: one
-Apple Distribution identity shared by every app (see below).
+The signing certificates are the same shape but for signing, not upload: one
+Apple Development identity and one Apple Distribution identity, shared by every
+app (see below).
 
 Set the secrets in the GitHub UI or with `gh secret set`; never commit them, and
 never paste them into a ticket, a log or a PR.
@@ -121,9 +123,9 @@ is an honour system with a visible signal.
    missing.
 3. Writes the key to `$RUNNER_TEMP/appstoreconnect` (outside the checkout, mode
    600) and removes it in an `always()` step.
-4. If `SIGNING_CERT_P12` is set, imports the shared signing identity into a
-   private keychain so automatic signing reuses it instead of minting a new
-   certificate (see "Signing: one shared certificate").
+4. If the signing secrets are set, imports the shared signing identities into a
+   private keychain so automatic signing reuses them instead of minting new
+   certificates (see "Signing: two shared certificates").
 5. Optionally runs `xcodegen generate` when `project.yml` is the source of truth.
 6. `xcodebuild archive` for `generic/platform=iOS`, automatic signing, with the
    key for provisioning: `-allowProvisioningUpdates -authenticationKeyPath …`.
@@ -194,7 +196,7 @@ stays quiet. With a release workflow in place the teeth are sharper — every
 merge cuts a tag, so the variable on early means every merge's tag fails at
 upload rather than one run going red.
 
-## Signing: one shared certificate
+## Signing: two shared certificates
 
 Automatic signing mints a new signing certificate when the runner's keychain
 has none — and a hosted runner *always* starts empty, so every publish created a
@@ -205,37 +207,54 @@ every archive failed with:
 > Choose a certificate to revoke. Your account has reached the maximum number
 > of certificates … No profiles for '…' were found.
 
-The fix is to stop minting: **one Apple Distribution certificate + private key,
-shared by every app**, stored as `SIGNING_CERT_P12` and imported before the
-archive. Automatic signing then reuses that identity and only refreshes
-provisioning profiles (which are not capped). Exports to TestFlight
-(`method: app-store-connect`) are all signed by the same one cert, forever.
+The fix is to stop minting, for **both** identities the pipeline uses: the
+**archive** (`generic/platform=iOS`, automatic style) resolves to an **Apple
+Development** identity, and the **export** (`method: app-store-connect`)
+re-signs with an **Apple Distribution** identity. So the team shares **one Apple
+Development certificate + one Apple Distribution certificate**, each with its
+private key, stored as `SIGNING_DEV_CERT_P12` and `SIGNING_CERT_P12` and
+imported before the archive. Automatic signing then reuses them and only
+refreshes provisioning profiles (which are not capped). Each secret is optional
+and skips cleanly when unset.
 
 ### Set up, once (Mark's account, one time)
 
 1. **Revoke the auto-minted certificates.** In
    [developer.apple.com](https://developer.apple.com) → *Certificates,
-   Identifiers & Profiles* → *Certificates*, revoke every
-   `Apple Distribution` / `iOS Distribution` certificate that CI created. Keep
-   the single one you are about to create.
-2. **Create one Apple Distribution certificate** (against a CSR generated on the
-   machine, or through Xcode) and download it.
-3. **Export it with its private key** as a `.p12` — Keychain Access → the
-   identity → *Export 2 items*, with a password — then base64 it as one line:
+   Identifiers & Profiles* → *Certificates*, revoke every `Created via API`
+   certificate the CI minted. Keep the manual `Mark Porter` one if it is still
+   wanted.
+2. **Create one Apple Development and one Apple Distribution certificate.**
+   Both types accept only an **RSA 2048** CSR. Generate each on the machine:
    ```sh
+   openssl genrsa -out Development.key 2048
+   openssl req -new -key Development.key -out Development.csr -subj "/CN=Shared CI Development"
+   # ... and the same with `/CN=Shared CI Distribution`
+   ```
+   then mint each through the App Store Connect API —
+   `POST /v1/certificates` with `certificateType` `DEVELOPMENT` /
+   `DISTRIBUTION` and `csrContent` set to the CSR file's PEM, verbatim (not
+   base64). The response's `certificateContent` is the DER certificate,
+   base64-encoded.
+3. **Export each with its private key** as a `.p12` (Keychain Access → the
+   identity → *Export 2 items*, with a password), then base64 as one line:
+   ```sh
+   base64 < Development.p12 | tr -d '\n' && echo
    base64 < Distribution.p12 | tr -d '\n' && echo
    ```
-4. Set the two secrets on **each** app repository, exactly like the ASC key:
+4. Set the three secrets on **each** app repository, exactly like the ASC key:
    ```sh
-   gh secret set SIGNING_CERT_P12 -R mpvii/<app>      # paste the one-line base64
-   gh secret set SIGNING_CERT_PASSWORD -R mpvii/<app>
+   gh secret set SIGNING_DEV_CERT_P12 -R mpvii/<app>    # the Development .p12
+   gh secret set SIGNING_CERT_P12 -R mpvii/<app>        # the Distribution .p12
+   gh secret set SIGNING_CERT_PASSWORD -R mpvii/<app>   # shared by both
    ```
-   The `.p12` now has two homes, like the key: the machine's copy (the original)
-   and each repository's secrets. No third copy, never in a ticket, log or PR.
+   The `.p12` files now have two homes, like the key: the machine's copy (the
+   original) and each repository's secrets. No third copy, never in a ticket,
+   log or PR.
 
 ### Roll back
 
-Unset the two secrets and the step is a no-op again. If the shared certificate
+Unset the three secrets and the step is a no-op again. If a shared certificate
 must never be reused, revoke it in the portal too.
 
 ## Prerequisites the workflow cannot create
@@ -245,8 +264,9 @@ must never be reused, revoke it in the portal too.
 - The **bundle id registered under the team** — the first signed archive with
   `-allowProvisioningUpdates` registers it and mints the profile.
 - Distribution signing with automatic style. Certificates are not stored in the
-  repository: with `SIGNING_CERT_P12` set, the shared identity is imported at
-  run time; provisioning profiles are minted by `-allowProvisioningUpdates` and
+  repository: with `SIGNING_CERT_P12` and `SIGNING_DEV_CERT_P12` set, the shared
+  identities are imported at run time; provisioning profiles are minted by
+  `-allowProvisioningUpdates` and
   not kept.
 
 ## Versioning this workflow
