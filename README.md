@@ -142,7 +142,9 @@ two that happen to agree.
 
 Turning the variable on before 2 or 3 produces a loud failure that reads like a
 broken pipeline: the job is skipped precisely so a half-configured repository
-stays quiet.
+stays quiet. With a release workflow in place the teeth are sharper — every
+merge cuts a tag, so the variable on early means every merge's tag fails at
+upload rather than one run going red.
 
 ## Prerequisites the workflow cannot create
 
