@@ -13,27 +13,36 @@ time as repository secrets.
 `.github/workflows/publish.yml` in the app repository:
 
 ```yaml
-name: Publish
+name: publish
 
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 jobs:
   testflight:
     # Dormant until the repository is configured; a missing variable skips the
-    # job instead of failing every merge.
+    # job instead of failing every run.
     if: ${{ vars.TESTFLIGHT_ENABLED == 'true' }}
     uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@main
     with:
       scheme: Scratch
       bundle-id: mpvii.scratch
       project: Scratch.xcodeproj
-      xcodegen: false          # true when project.yml is the source of truth
-      runner: macos-15         # pin the image that carries your Xcode
+      xcodegen: true           # true when project.yml is the source of truth
+      runner: macos-26         # pin the image that carries your Xcode
+      xcode-version: "26.2"
+      marketing-version-from-tag: true
     secrets: inherit
 ```
+
+**Trigger on the tag, not on the merge.** Each repository also runs
+`mpvii/release` on merge to its default branch, which decides the version and
+creates the tag. Publishing on the merge would race that tag creation — the
+run sees no tag, or the previous one. Publishing on `v*` gives exactly one build
+per release, already carrying its version. Do not add a merge trigger as well:
+the same commit would publish twice.
 
 `secrets: inherit` passes the three repository secrets below. Nothing else is
 needed, and no secret ever appears in the caller.
@@ -125,9 +134,11 @@ two that happen to agree.
 1. The workflow changes are on `main` (callers pin `@main`).
 2. The App Store Connect key is stored and the three secrets are set on the app's
    repository.
-3. A `v*` tag is reachable from the default branch, if the app uses
-   `marketing-version-from-tag`.
-4. Only then `TESTFLIGHT_ENABLED=true`.
+3. The app record exists in App Store Connect, with the bundle identifier the
+   caller passes — an upload with no record fails at Apple, not here.
+4. `release.yml` is on the default branch, so merges create tags; a `v*` tag is
+   reachable for `marketing-version-from-tag`.
+5. Only then `TESTFLIGHT_ENABLED=true`.
 
 Turning the variable on before 2 or 3 produces a loud failure that reads like a
 broken pipeline: the job is skipped precisely so a half-configured repository
