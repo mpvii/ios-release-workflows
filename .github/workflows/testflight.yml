@@ -5,7 +5,7 @@ name: TestFlight
 #
 #   jobs:
 #     testflight:
-#       uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@main
+#       uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@<tag>
 #       with:
 #         scheme: Scratch
 #         bundle-id: mpvii.scratch
