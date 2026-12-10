@@ -25,7 +25,9 @@ jobs:
     # Dormant until the repository is configured; a missing variable skips the
     # job instead of failing every run.
     if: ${{ vars.TESTFLIGHT_ENABLED == 'true' }}
-    uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@main
+    # Pin the tag this repository released. `@main` would let a push here change
+    # what every app's release does without a commit in the app.
+    uses: mpvii/ios-release-workflows/.github/workflows/testflight.yml@v1.0.0
     with:
       scheme: Scratch
       bundle-id: mpvii.scratch
@@ -64,10 +66,9 @@ And one **Actions variable**:
 | --- | --- |
 | `TESTFLIGHT_ENABLED` | `true` to publish on merge; leave unset and the job is skipped |
 
-The key is team-wide: one key serves every app (`59J5FGW8XD`). Do not mint one
-per repository. These are personal keys, so they are not stored in Vault: the
-Mac's copy is the original, and the repository secrets are the only other place
-they exist.
+The key is team-wide: one key serves every app. Do not mint one per repository.
+It is a personal key with exactly two homes — the Mac's copy, which is the
+original, and each repository's Actions secrets. There is no third copy.
 
 Set the secrets in the GitHub UI or with `gh secret set`; never commit them, and
 never paste them into a ticket, a log or a PR.
@@ -131,7 +132,8 @@ two that happen to agree.
 
 ## Turning it on, in order
 
-1. The workflow changes are on `main` (callers pin `@main`).
+1. The workflow changes are on `main`, and the callers pin the tag this
+   repository released.
 2. The App Store Connect key is stored and the three secrets are set on the app's
    repository.
 3. The app record exists in App Store Connect, with the bundle identifier the
@@ -157,9 +159,13 @@ upload rather than one run going red.
 
 ## Versioning this workflow
 
-Callers pin `@main` for now. Pinning a tag (`@v1`) is a deliberate step: it
-freezes the interface for every app at once, so it is taken with Mark, not by an
-agent.
+This repository releases itself: a merge to `main` cuts a tag with the same
+action its consumers use. Callers pin that tag, not `@main` — a branch would let
+a push here change what every app's release does without a commit in the app,
+including a permission change the callers would then have to be widened for.
+
+Moving the callers to a new tag is a deliberate step, taken one repository at a
+time, so an interface change never lands on every app at once.
 
 ## Choosing the runner and the Xcode
 
