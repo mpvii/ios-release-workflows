@@ -99,7 +99,7 @@ jobs:
       BUILD_NUMBER_INPUT: ${{ inputs.build-number }}
       XCODE_VERSION: ${{ inputs.xcode-version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history: the build number is the commit count, which must
           # match what a local tools/testflight upload would use.
