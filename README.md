@@ -40,8 +40,8 @@ needed, and no secret ever appears in the caller.
 
 ## Repository settings (once per app)
 
-Three **Actions secrets**, copied from the estate's authority, Vault path
-`shared/data/ci/appstore-connect`:
+Three **Actions secrets**, copied from the key stored on the Mac at
+`~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8` (mode 600):
 
 | Secret | Value |
 | --- | --- |
@@ -56,7 +56,9 @@ And one **Actions variable**:
 | `TESTFLIGHT_ENABLED` | `true` to publish on merge; leave unset and the job is skipped |
 
 The key is team-wide: one key serves every app (`59J5FGW8XD`). Do not mint one
-per repository.
+per repository. These are personal keys, so they are not stored in Vault: the
+Mac's copy is the original, and the repository secrets are the only other place
+they exist.
 
 Set the secrets in the GitHub UI or with `gh secret set`; never commit them, and
 never paste them into a ticket, a log or a PR.
