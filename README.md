@@ -146,8 +146,24 @@ Callers pin `@main` for now. Pinning a tag (`@v1`) is a deliberate step: it
 freezes the interface for every app at once, so it is taken with Mark, not by an
 agent.
 
-## Choosing the runner
+## Choosing the runner and the Xcode
 
-The runner image decides the Xcode version, and the Xcode version decides the
-minimum iOS you can build for. Pin `runner` to the image your project needs
-(e.g. `macos-15`, `macos-26`) rather than relying on `macos-latest`, which moves.
+The runner image decides which Xcodes are installed; `xcode-version` decides which
+one archives. Pin both, and pin them to what you build with locally — a different
+minor version is the same major but a different compiler, and it shows up as
+"works locally, differs from TestFlight" at the worst moment.
+
+```yaml
+    with:
+      runner: macos-26
+      xcode-version: "26.2"   # empty uses the image default
+```
+
+The workflow checks the image for `/Applications/Xcode_<version>*.app`, sets
+`DEVELOPER_DIR` for the job (no sudo, no `xcode-select`) and prints the version
+it selected; if it is not installed it fails and lists what is. A caller cannot
+run `xcode-select` inside a reusable workflow, so this input is the only way to
+pin the minor.
+
+Bump it when the Mac's Xcode moves, and treat that as a deliberate change: the
+artifact people install should be built by the compiler they test with.

@@ -54,6 +54,10 @@ on:
         description: Runner image; pin the one that carries the Xcode you need
         type: string
         default: macos-latest
+      xcode-version:
+        description: Select this Xcode from the image (e.g. 26.2); empty uses the image default
+        type: string
+        default: ""
     secrets:
       ASC_KEY_ID:
         description: App Store Connect API key ID
@@ -93,6 +97,7 @@ jobs:
       MARKETING_VERSION_INPUT: ${{ inputs.marketing-version }}
       VERSION_FROM_TAG: ${{ inputs.marketing-version-from-tag }}
       BUILD_NUMBER_INPUT: ${{ inputs.build-number }}
+      XCODE_VERSION: ${{ inputs.xcode-version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -121,6 +126,19 @@ jobs:
           printf '%s' "$ASC_PRIVATE_KEY" > "$key_dir/AuthKey_${ASC_KEY_ID}.p8"
           chmod 600 "$key_dir/AuthKey_${ASC_KEY_ID}.p8"
           echo "API_PRIVATE_KEYS_DIR=$key_dir" >> "$GITHUB_ENV"
+
+      - name: Select the Xcode version
+        if: ${{ inputs.xcode-version != '' }}
+        run: |
+          set -euo pipefail
+          candidate=$(ls -d "/Applications/Xcode_${XCODE_VERSION}"*.app 2>/dev/null | head -1 || true)
+          if [ -z "$candidate" ]; then
+            available=$(ls -d /Applications/Xcode*.app 2>/dev/null | xargs -n1 basename | tr '\n' ' ')
+            echo "::error::Xcode $XCODE_VERSION is not installed on this runner; available: ${available:-none}"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$candidate/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Xcode: $("$candidate/Contents/Developer/usr/bin/xcodebuild" -version | tr '\n' ' ')"
 
       - name: Generate the project
         if: ${{ inputs.xcodegen }}
