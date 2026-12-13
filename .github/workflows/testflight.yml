@@ -718,6 +718,28 @@ jobs:
 
           say(f"build {BUILD} ({VERSION or 'version unknown'}) is in TestFlight group {label(group)!r}")
 
+          # Export compliance is a separate gate from processing: a build can be
+          # VALID, in the group, and still uninstallable because Apple's encryption
+          # question has no answer. The Info.plist key settles it at upload
+          # (ITSAppUsesNonExemptEncryption), so a null here means TestFlight is
+          # showing the build as Missing Compliance and holding it.
+          status, payload = api("GET", f"/v1/builds/{build_id}")
+          if status != 200:
+              fail(f"could not read build {BUILD} (HTTP {status}): {detail(payload)}")
+          compliance = (payload["data"].get("attributes") or {}).get("usesNonExemptEncryption")
+          if compliance is None:
+              say(
+                  f"::warning::build {BUILD} has no export-compliance answer, so TestFlight shows it as "
+                  "Missing Compliance and testers cannot install it yet. Set "
+                  "ITSAppUsesNonExemptEncryption in the app's Info.plist, or answer it in App Store "
+                  "Connect → TestFlight"
+              )
+          compliance_label = (
+              "not answered"
+              if compliance is None
+              else ("no non-exempt encryption" if compliance is False else "uses non-exempt encryption")
+          )
+
           # The run summary is where a reader looks afterwards: what shipped, and
           # in what state Apple left it.
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -732,6 +754,7 @@ jobs:
                       f"| Processing | `{state}` |\n"
                       f"| Group | {label(group)}{' (internal)' if internal(group) else ''} |\n"
                       f"| Testers | {testers if testers is not None else '—'} |\n"
+                      f"| Export compliance | {compliance_label} |\n"
                   )
           PY
 

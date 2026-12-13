@@ -217,6 +217,15 @@ group is technically done and reaches no one, so the workflow reads the group's
 testers, warns when there are none, and still assigns the build — the state the
 release should leave is "in the group", not "nowhere".
 
+**And a build can be valid, in the group, and still uninstallable.** TestFlight
+also waits for Apple's encryption question, which is a separate gate from
+processing. The `ITSAppUsesNonExemptEncryption` Info.plist key answers it at
+upload, so an app that declares it never sees the prompt; the workflow reads the
+build's `usesNonExemptEncryption` and warns, marking the run summary
+`not answered`, when the answer is missing. It still assigns the build — "in the
+group" is the right end state — but the warning is the difference between
+"shipped" and "shipped, and nobody can install it yet".
+
 **When it fails, it says what survives.** The build *is* uploaded by that point.
 The step fails loudly, prints the state it got stuck in and names the next move
 (add it in App Store Connect, or re-run once Apple has processed it), rather
