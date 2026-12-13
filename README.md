@@ -137,9 +137,11 @@ is an honour system with a visible signal.
 8. `xcrun altool --upload-app` with the key — nothing is printed but altool's
    own output, which never includes the key.
 9. Waits for that upload to appear in App Store Connect, reports its
-   **processing state** while it changes, and adds the valid build to a
-   TestFlight group (see "TestFlight groups"). The run summary records the
-   build, its version, the state and the group.
+   **processing state** while it changes, and gets the valid build in front of
+   its testers — added to an external group, verified in an internal one, which
+   App Store Connect will not let anyone assign (see "TestFlight groups"). The
+   run summary records the build, its version, the state, the group and how the
+   build arrived.
 
 The job timeout is 60 minutes because of step 9: processing is Apple's clock,
 and a job that dies mid-wait leaves an uploaded build in no group — the exact
@@ -192,10 +194,20 @@ that happen to agree.
 
 `altool` uploads the build; it does not make it visible. A build that belongs to
 no group sits in App Store Connect where no tester can see it, and Apple only
-accepts the group relationship once the build has finished processing. So after
-the upload the workflow looks the build up (by app, build number and the
+takes a build into a group once it has finished processing. So after the upload
+the workflow looks the build up (by app, build number and the
 `CFBundleShortVersionString` the archive carries), prints the processing state
-as it moves from `PROCESSING` to `VALID`, and only then adds it.
+as it moves from `PROCESSING` to `VALID`, and then makes sure the build is
+actually in front of someone.
+
+**An internal group cannot be assigned to.** App Store Connect answers
+`POST /v1/betaGroups/{id}/relationships/builds` with 422 — "Builds cannot be
+assigned to this internal group" — because it puts every valid build in the
+group itself (the `hasAccessToAllBuilds` switch, which is what internal testing
+is). So for an internal group the workflow does not write: it waits for the
+build to appear in the group and fails if it never does, which is the only state
+that is actually broken. For an external group it adds the build and verifies
+the relationship afterwards. The run summary says which happened (`Distribution`).
 
 **Which group.** The app's **internal** group by default — those are the people
 who can install a build the moment it is valid. Resolution is deliberately
@@ -212,19 +224,10 @@ groups work the same way, they only need naming because they are not the default
 A repository whose testers are managed by hand entirely passes
 `assign-to-testflight: false` and keeps the old behaviour.
 
-**A group may already take every build.** App Store Connect has a per-group
-switch — `hasAccessToAllBuilds`, the "add builds automatically" toggle — that
-lands every valid build in the group with no assignment at all. Scratch runs
-this way (one internal group, switch on, builds arrive on their own). The
-workflow reads the flag and says so in the log and the run summary, so a reader
-knows a 409 from the assignment means "already there", not "refused". The switch
-is worth leaving on for a single-group app: the workflow then only adds the
-loudness.
-
 **The quiet failure is a group with nobody in it.** An assignment to an empty
 group is technically done and reaches no one, so the workflow reads the group's
-testers, warns when there are none, and still assigns the build — the state the
-release should leave is "in the group", not "nowhere".
+testers and warns when there are none. The state the release should leave is "in
+the group", so it does that anyway and says what is missing.
 
 **And a build can be valid, in the group, and still uninstallable.** TestFlight
 also waits for Apple's encryption question, which is a separate gate from
@@ -249,7 +252,9 @@ be assigned, and the build number cannot be reused — fix forward.
 2. The App Store Connect key is stored and the three secrets are set on the app's
    repository.
 3. The app record exists in App Store Connect, with the bundle identifier the
-   caller passes — an upload with no record fails at Apple, not here.
+   caller passes — an upload with no record fails at Apple, not here — and its
+   internal group has "add builds automatically" on, since an internal group
+   takes builds only that way.
 4. `release.yml` is on the default branch, so merges create tags; a `v*` tag is
    reachable for `marketing-version-from-tag`.
 5. Only then `TESTFLIGHT_ENABLED=true`.
