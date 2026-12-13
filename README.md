@@ -212,6 +212,15 @@ groups work the same way, they only need naming because they are not the default
 A repository whose testers are managed by hand entirely passes
 `assign-to-testflight: false` and keeps the old behaviour.
 
+**A group may already take every build.** App Store Connect has a per-group
+switch — `hasAccessToAllBuilds`, the "add builds automatically" toggle — that
+lands every valid build in the group with no assignment at all. Scratch runs
+this way (one internal group, switch on, builds arrive on their own). The
+workflow reads the flag and says so in the log and the run summary, so a reader
+knows a 409 from the assignment means "already there", not "refused". The switch
+is worth leaving on for a single-group app: the workflow then only adds the
+loudness.
+
 **The quiet failure is a group with nobody in it.** An assignment to an empty
 group is technically done and reaches no one, so the workflow reads the group's
 testers, warns when there are none, and still assigns the build — the state the

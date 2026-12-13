@@ -668,6 +668,15 @@ jobs:
           group_id = group["id"]
           say(f"group: {label(group)} ({group_id}){' — internal' if internal(group) else ''}")
 
+          # A group can be switched to take every build automatically
+          # (hasAccessToAllBuilds). Then the upload already arrives and the
+          # assignment below is a no-op Apple answers with 409 — which is why 409
+          # is not treated as an error. Say which case this is, so a reader is not
+          # left wondering what the 409 meant.
+          automatic = bool((group.get("attributes") or {}).get("hasAccessToAllBuilds"))
+          if automatic:
+              say(f"{label(group)!r} takes every build automatically; checking build {BUILD} arrived")
+
           # A group with no testers is the quiet failure: the build is assigned
           # and nothing notifies anyone. Assign anyway — that is still the
           # state the release should leave — but say so.
@@ -753,6 +762,7 @@ jobs:
                       f"| Build | `{BUILD}` (version `{VERSION or '—'}`) |\n"
                       f"| Processing | `{state}` |\n"
                       f"| Group | {label(group)}{' (internal)' if internal(group) else ''} |\n"
+                      f"| Distribution | {'all builds (group switch)' if automatic else 'added by this job'} |\n"
                       f"| Testers | {testers if testers is not None else '—'} |\n"
                       f"| Export compliance | {compliance_label} |\n"
                   )
