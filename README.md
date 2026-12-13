@@ -42,6 +42,8 @@ jobs:
       runner: macos-26         # pin the image that carries your Xcode
       xcode-version: "26.2"
       marketing-version-from-tag: true
+      # beta-group: Personal   # default: the app's only internal group
+      # assign-to-testflight: false   # only if testers are managed by hand
       # tests: false           # only for a repo with no test target yet
     secrets: inherit
 ```
@@ -134,6 +136,14 @@ is an honour system with a visible signal.
 7. `xcodebuild -exportArchive` to an App Store Connect IPA.
 8. `xcrun altool --upload-app` with the key — nothing is printed but altool's
    own output, which never includes the key.
+9. Waits for that upload to appear in App Store Connect, reports its
+   **processing state** while it changes, and adds the valid build to a
+   TestFlight group (see "TestFlight groups"). The run summary records the
+   build, its version, the state and the group.
+
+The job timeout is 60 minutes because of step 9: processing is Apple's clock,
+and a job that dies mid-wait leaves an uploaded build in no group — the exact
+state the step exists to end.
 
 ## Marketing versions
 
@@ -177,6 +187,60 @@ CI after that, and no local uploads once CI is live. Since both paths use the
 same counter and the same tag lookup this is not a hard constraint — two
 publishers would agree — but one publisher is simpler to reason about than two
 that happen to agree.
+
+## TestFlight groups
+
+`altool` uploads the build; it does not make it visible. A build that belongs to
+no group sits in App Store Connect where no tester can see it, and Apple only
+accepts the group relationship once the build has finished processing. So after
+the upload the workflow looks the build up (by app, build number and the
+`CFBundleShortVersionString` the archive carries), prints the processing state
+as it moves from `PROCESSING` to `VALID`, and only then adds it.
+
+**Which group.** The app's **internal** group by default — those are the people
+who can install a build the moment it is valid. Resolution is deliberately
+strict, because guessing is how a release reaches the wrong audience:
+
+| The app has | The build goes to |
+| --- | --- |
+| exactly one internal group | that group |
+| several internal groups | **fails**, listing them: pass `beta-group: <name>` |
+| no internal group | **fails**, listing the groups: create one, or pass `beta-group` |
+
+A caller names a destination explicitly with `beta-group: Extras` — external
+groups work the same way, they only need naming because they are not the default.
+A repository whose testers are managed by hand entirely passes
+`assign-to-testflight: false` and keeps the old behaviour.
+
+**A group may already take every build.** App Store Connect has a per-group
+switch — `hasAccessToAllBuilds`, the "add builds automatically" toggle — that
+lands every valid build in the group with no assignment at all. Scratch runs
+this way (one internal group, switch on, builds arrive on their own). The
+workflow reads the flag and says so in the log and the run summary, so a reader
+knows a 409 from the assignment means "already there", not "refused". The switch
+is worth leaving on for a single-group app: the workflow then only adds the
+loudness.
+
+**The quiet failure is a group with nobody in it.** An assignment to an empty
+group is technically done and reaches no one, so the workflow reads the group's
+testers, warns when there are none, and still assigns the build — the state the
+release should leave is "in the group", not "nowhere".
+
+**And a build can be valid, in the group, and still uninstallable.** TestFlight
+also waits for Apple's encryption question, which is a separate gate from
+processing. The `ITSAppUsesNonExemptEncryption` Info.plist key answers it at
+upload, so an app that declares it never sees the prompt; the workflow reads the
+build's `usesNonExemptEncryption` and warns, marking the run summary
+`not answered`, when the answer is missing. It still assigns the build — "in the
+group" is the right end state — but the warning is the difference between
+"shipped" and "shipped, and nobody can install it yet".
+
+**When it fails, it says what survives.** The build *is* uploaded by that point.
+The step fails loudly, prints the state it got stuck in and names the next move
+(add it in App Store Connect, or re-run once Apple has processed it), rather
+than reporting green for a build nobody can install. A build that processes to
+`FAILED` or `INVALID` fails the same way: a build Apple will not hand out cannot
+be assigned, and the build number cannot be reused — fix forward.
 
 ## Turning it on, in order
 

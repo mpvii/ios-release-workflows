@@ -65,6 +65,14 @@ on:
         description: Run xcodebuild test when the caller is triggered by pull_request (only false for a repository with no test target yet)
         type: boolean
         default: true
+      assign-to-testflight:
+        description: Add the uploaded build to a TestFlight group once Apple has finished processing it (false only for a repository whose testers are managed by hand)
+        type: boolean
+        default: true
+      beta-group:
+        description: Name of the TestFlight group to add the build to. Empty uses the app's only internal group, and fails if the app has none or several.
+        type: string
+        default: ""
     secrets:
       ASC_KEY_ID:
         description: App Store Connect API key ID
@@ -174,7 +182,11 @@ jobs:
     # explicit means adding `pull_request:` to a caller cannot start an upload.
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    # Not 45: after the upload this now waits for Apple to process the build
+    # (typically 5-15 minutes, longer when TestFlight is busy) before it can add
+    # it to a group. A job that times out mid-wait leaves an uploaded build in
+    # no group, which is the state this step exists to prevent.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -366,7 +378,16 @@ jobs:
             echo "::error::the archive built $built but bundle-id is $BUNDLE_ID — the caller points the wrong project or scheme at this app record"
             exit 1
           fi
-          echo "Bundle identifier: $built"
+          # The version the build actually carries, which is what identifies it
+          # in App Store Connect afterwards — a caller that passes no
+          # marketing-version has no other way to know it here.
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+          if [ -z "$version" ]; then
+            echo "::error::the archive has no CFBundleShortVersionString"
+            exit 1
+          fi
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Bundle identifier: $built  version: $version"
 
       - name: Export the IPA
         run: |
@@ -404,6 +425,348 @@ jobs:
           fi
           xcrun altool --upload-app -f "$ipa" --type ios \
             --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID"
+
+      # altool puts the build in App Store Connect, but a build that belongs to
+      # no group is invisible: TestFlight only offers it to testers once it is in
+      # a group, and Apple only accepts that relationship after the build has
+      # finished processing. So this waits for its own upload to appear, reports
+      # the processing state while it changes, then adds the build to a group.
+      #
+      # The default is the app's internal group — the people who can install a
+      # build the moment it is valid, and the ones who had to drag it in by hand
+      # after every release. `beta-group` names a different group; a repository
+      # that manages its testers by hand passes `assign-to-testflight: false`.
+      #
+      # A failure here is honest and loud: the build WAS uploaded, and saying so
+      # with the state it is stuck in is more useful than a green run that left
+      # it unassigned.
+      - name: Add the build to its TestFlight group
+        if: ${{ inputs.assign-to-testflight }}
+        env:
+          BETA_GROUP: ${{ inputs.beta-group }}
+        run: |
+          set -euo pipefail
+          export ASC_KEY_PATH="$API_PRIVATE_KEYS_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          if [ ! -f "$ASC_KEY_PATH" ]; then
+            echo "::error::the API key is not where the upload left it ($ASC_KEY_PATH)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          BASE = os.environ.get("ASC_BASE_URL", "https://api.appstoreconnect.apple.com").rstrip("/")
+          KEY_ID = os.environ["ASC_KEY_ID"]
+          ISSUER = os.environ["ASC_ISSUER_ID"]
+          KEY_PATH = os.environ["ASC_KEY_PATH"]
+          BUNDLE_ID = os.environ["BUNDLE_ID"]
+          BUILD = os.environ["BUILD_NUMBER"].strip()
+          VERSION = (os.environ.get("APP_VERSION") or "").strip()
+          GROUP_NAME = (os.environ.get("BETA_GROUP") or "").strip()
+
+          # The upload must show up (propagation, usually under a minute) and then
+          # finish processing (usually 5-15 minutes). Both are Apple's clock, not
+          # the build's, so both are bounded and their overrun is an error.
+          APPEAR_TIMEOUT = int(os.environ.get("ASC_APPEAR_TIMEOUT", "600"))
+          APPEAR_POLL = int(os.environ.get("ASC_APPEAR_POLL", "20"))
+          PROCESS_TIMEOUT = int(os.environ.get("ASC_PROCESS_TIMEOUT", "1500"))
+          PROCESS_POLL = int(os.environ.get("ASC_PROCESS_POLL", "30"))
+
+
+          def say(message):
+              print(message, flush=True)
+
+
+          def fail(message):
+              print(f"::error::{message}", file=sys.stderr, flush=True)
+              sys.exit(1)
+
+
+          def detail(payload):
+              errors = payload.get("errors") or []
+              if errors:
+                  return "; ".join(
+                      error.get("detail") or error.get("title") or "" for error in errors
+                  ).strip("; ")
+              return json.dumps(payload)[:300]
+
+
+          _jwt = {"token": "", "minted": 0.0}
+
+
+          def token():
+              # altool mints the JWT from the same .p8 the upload used. Apple's own
+              # signer, so the workflow never hand-rolls ES256, and a key it will
+              # not sign with is caught here instead of as an opaque 401.
+              if _jwt["token"] and time.time() - _jwt["minted"] < 600:
+                  return _jwt["token"]
+              result = subprocess.run(
+                  [
+                      "xcrun", "altool", "--generate-jwt",
+                      "--apiKey", KEY_ID,
+                      "--apiIssuer", ISSUER,
+                      "--p8-file-path", KEY_PATH,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              for line in (result.stdout + result.stderr).splitlines():
+                  candidate = line.strip()
+                  # altool logs around the token; the token is the only line of
+                  # exactly three base64url segments.
+                  if (
+                      candidate.count(".") == 2
+                      and len(candidate) > 100
+                      and candidate.replace(".", "").replace("-", "").replace("_", "").isalnum()
+                  ):
+                      _jwt.update(token=candidate, minted=time.time())
+                      return candidate
+              fail("could not mint a JWT from the API key: the file, the Key ID and the Issuer ID do not agree")
+
+
+          def api(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              request = Request(BASE + path, data=data, method=method)
+              request.add_header("Authorization", f"Bearer {token()}")
+              if data is not None:
+                  request.add_header("Content-Type", "application/json")
+              try:
+                  with urlopen(request, timeout=60) as response:
+                      raw = response.read()
+                      return response.status, (json.loads(raw) if raw else {})
+              except HTTPError as error:
+                  raw = error.read()
+                  try:
+                      return error.code, (json.loads(raw) if raw else {})
+                  except ValueError:
+                      return error.code, {"raw": raw.decode("utf-8", "replace")[:400]}
+
+
+          # ---------------------------------------------------------------- app
+
+          status, payload = api(
+              "GET", "/v1/apps?" + urlencode({"filter[bundleId]": BUNDLE_ID, "limit": "1"})
+          )
+          if status != 200:
+              fail(f"the App Store Connect API refused the app lookup (HTTP {status}): {detail(payload)}")
+          apps = payload.get("data") or []
+          if not apps:
+              fail(f"no app record for {BUNDLE_ID} — the upload cannot have landed, there is nothing to attach it to")
+          app_id = apps[0]["id"]
+          say(f"app: {BUNDLE_ID} ({app_id})")
+
+
+          # -------------------------------------------------------------- build
+
+          def find_build():
+              query = {"filter[app]": app_id, "filter[version]": BUILD, "limit": "10"}
+              if VERSION:
+                  query["filter[preReleaseVersion.version]"] = VERSION
+              status, payload = api("GET", "/v1/builds?" + urlencode(query))
+              if status != 200:
+                  fail(f"App Store Connect refused the build lookup (HTTP {status}): {detail(payload)}")
+              rows = payload.get("data") or []
+              if not rows and VERSION:
+                  # Apple does not always match the pre-release version exactly
+                  # (a "1.2" record asked for as "1.2.0"), so fall back to the
+                  # build number, which is specific enough on its own.
+                  status, payload = api(
+                      "GET",
+                      "/v1/builds?" + urlencode({"filter[app]": app_id, "filter[version]": BUILD, "limit": "10"}),
+                  )
+                  if status != 200:
+                      fail(f"App Store Connect refused the build lookup (HTTP {status}): {detail(payload)}")
+                  rows = payload.get("data") or []
+              return rows[0] if rows else None
+
+
+          started = time.time()
+          build = find_build()
+          while build is None:
+              waited = int(time.time() - started)
+              if waited > APPEAR_TIMEOUT:
+                  fail(
+                      f"build {BUILD} never appeared in App Store Connect after {APPEAR_TIMEOUT // 60} "
+                      "minutes. The upload was accepted but has not shown up; check altool's output above "
+                      "and App Store Connect's activity page"
+                  )
+              say(f"build {BUILD} is not in App Store Connect yet; waiting ({waited}s)")
+              time.sleep(APPEAR_POLL)
+              build = find_build()
+
+          build_id = build["id"]
+          state = (build.get("attributes") or {}).get("processingState") or "unknown"
+          say(f"build {BUILD} ({VERSION or 'version unknown'}) processing state: {state}")
+
+          started = time.time()
+          while state not in ("VALID", "FAILED", "INVALID"):
+              if time.time() - started > PROCESS_TIMEOUT:
+                  fail(
+                      f"build {BUILD} was still {state} after {PROCESS_TIMEOUT // 60} minutes. It is "
+                      "uploaded but in no group: add it in App Store Connect → TestFlight, or re-run "
+                      "this job once Apple has finished"
+                  )
+              time.sleep(PROCESS_POLL)
+              status, payload = api("GET", f"/v1/builds/{build_id}")
+              if status != 200:
+                  fail(f"could not read build {BUILD} (HTTP {status}): {detail(payload)}")
+              updated = (payload["data"].get("attributes") or {}).get("processingState") or "unknown"
+              if updated != state:
+                  say(f"processing state: {state} → {updated} ({int(time.time() - started)}s)")
+                  state = updated
+
+          if state != "VALID":
+              fail(
+                  f"build {BUILD} finished processing as {state}, so it cannot be added to a group. "
+                  "Fix the build and upload a new one — the build number cannot be reused"
+              )
+
+          # -------------------------------------------------------------- group
+
+          status, payload = api(
+              "GET", "/v1/betaGroups?" + urlencode({"filter[app]": app_id, "limit": "200"})
+          )
+          if status != 200:
+              fail(f"could not read the app's TestFlight groups (HTTP {status}): {detail(payload)}")
+          groups = payload.get("data") or []
+
+          def label(group):
+              return (group.get("attributes") or {}).get("name") or group["id"]
+
+          def internal(group):
+              return bool((group.get("attributes") or {}).get("isInternalGroup"))
+
+          available = ", ".join(sorted(label(group) for group in groups)) or "none"
+          if GROUP_NAME:
+              chosen = [group for group in groups if label(group) == GROUP_NAME]
+              if not chosen:
+                  fail(f"no TestFlight group named {GROUP_NAME!r} for {BUNDLE_ID} (it has: {available})")
+          else:
+              inhouse = [group for group in groups if internal(group)]
+              if len(inhouse) == 1:
+                  chosen = inhouse
+              elif not inhouse:
+                  fail(
+                      f"{BUNDLE_ID} has no internal TestFlight group, so no tester would ever see build "
+                      f"{BUILD}. Create one in App Store Connect → TestFlight → Internal Testing, or pass "
+                      f"beta-group: <name> (it has: {available})"
+                  )
+              else:
+                  names = ", ".join(sorted(label(group) for group in inhouse))
+                  fail(
+                      f"{BUNDLE_ID} has {len(inhouse)} internal TestFlight groups ({names}); pass "
+                      "beta-group: <name> so the build goes to the right one"
+                  )
+
+          group = chosen[0]
+          group_id = group["id"]
+          say(f"group: {label(group)} ({group_id}){' — internal' if internal(group) else ''}")
+
+          # A group can be switched to take every build automatically
+          # (hasAccessToAllBuilds). Then the upload already arrives and the
+          # assignment below is a no-op Apple answers with 409 — which is why 409
+          # is not treated as an error. Say which case this is, so a reader is not
+          # left wondering what the 409 meant.
+          automatic = bool((group.get("attributes") or {}).get("hasAccessToAllBuilds"))
+          if automatic:
+              say(f"{label(group)!r} takes every build automatically; checking build {BUILD} arrived")
+
+          # A group with no testers is the quiet failure: the build is assigned
+          # and nothing notifies anyone. Assign anyway — that is still the
+          # state the release should leave — but say so.
+          testers = None
+          status, payload = api(
+              "GET", f"/v1/betaGroups/{group_id}/relationships/betaTesters?" + urlencode({"limit": "200"})
+          )
+          if status == 200:
+              testers = len(payload.get("data") or [])
+              if testers == 0:
+                  say(
+                      f"::warning::{label(group)!r} has no testers, so build {BUILD} will be assigned "
+                      "but nobody is notified. Add yourself to the group in App Store Connect → "
+                      "TestFlight → Internal Testing"
+                  )
+
+          # ------------------------------------------------------------- assign
+
+          relationship = f"/v1/betaGroups/{group_id}/relationships/builds"
+          for attempt in range(3):
+              status, payload = api(
+                  "POST", relationship, {"data": [{"type": "builds", "id": build_id}]}
+              )
+              if status in (200, 204):
+                  break
+              # Apple occasionally refuses for a moment after processing finishes,
+              # which is a different thing from a real refusal.
+              if status in (404, 429, 500, 502, 503) and attempt < 2:
+                  say(f"App Store Connect was not ready for the assignment (HTTP {status}); retrying")
+                  time.sleep(PROCESS_POLL)
+                  continue
+              # 409 means the relationship already exists, which a re-run can hit;
+              # the verification below decides whether the build is really in.
+              if status != 409:
+                  fail(
+                      f"App Store Connect refused adding build {BUILD} to {label(group)!r} "
+                      f"(HTTP {status}): {detail(payload)}"
+                  )
+              break
+
+          status, payload = api(
+              "GET", relationship + "?" + urlencode({"limit": "200"})
+          )
+          if status != 200:
+              fail(f"could not confirm the assignment (HTTP {status}): {detail(payload)}")
+          if build_id not in [row["id"] for row in (payload.get("data") or [])]:
+              fail(f"App Store Connect accepted the assignment but {label(group)!r} does not list build {BUILD}")
+
+          say(f"build {BUILD} ({VERSION or 'version unknown'}) is in TestFlight group {label(group)!r}")
+
+          # Export compliance is a separate gate from processing: a build can be
+          # VALID, in the group, and still uninstallable because Apple's encryption
+          # question has no answer. The Info.plist key settles it at upload
+          # (ITSAppUsesNonExemptEncryption), so a null here means TestFlight is
+          # showing the build as Missing Compliance and holding it.
+          status, payload = api("GET", f"/v1/builds/{build_id}")
+          if status != 200:
+              fail(f"could not read build {BUILD} (HTTP {status}): {detail(payload)}")
+          compliance = (payload["data"].get("attributes") or {}).get("usesNonExemptEncryption")
+          if compliance is None:
+              say(
+                  f"::warning::build {BUILD} has no export-compliance answer, so TestFlight shows it as "
+                  "Missing Compliance and testers cannot install it yet. Set "
+                  "ITSAppUsesNonExemptEncryption in the app's Info.plist, or answer it in App Store "
+                  "Connect → TestFlight"
+              )
+          compliance_label = (
+              "not answered"
+              if compliance is None
+              else ("no non-exempt encryption" if compliance is False else "uses non-exempt encryption")
+          )
+
+          # The run summary is where a reader looks afterwards: what shipped, and
+          # in what state Apple left it.
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write(
+                      "### TestFlight\n\n"
+                      "| | |\n"
+                      "| --- | --- |\n"
+                      f"| App | `{BUNDLE_ID}` |\n"
+                      f"| Build | `{BUILD}` (version `{VERSION or '—'}`) |\n"
+                      f"| Processing | `{state}` |\n"
+                      f"| Group | {label(group)}{' (internal)' if internal(group) else ''} |\n"
+                      f"| Distribution | {'all builds (group switch)' if automatic else 'added by this job'} |\n"
+                      f"| Testers | {testers if testers is not None else '—'} |\n"
+                      f"| Export compliance | {compliance_label} |\n"
+                  )
+          PY
 
       - name: Remove the key
         if: always()
